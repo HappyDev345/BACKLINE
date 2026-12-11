@@ -88,6 +88,7 @@ For current scope and outstanding design choices, read the
 | `20261103213000_discord_rich_security_alerts.sql` | Event-time display names/usernames, project-title metadata, and rich Discord embeds | Applied manually in staging SQL Editor; rich-embed delivery confirmed by the user. Confirm migration history separately. |
 | `20261108190000_immediate_resilient_discord_delivery.sql` | Immediate best-effort wake-up, Discord-aware send pacing/retries, backlog draining, and retention protection for undelivered alerts | Applied manually in staging SQL Editor on 2026-11-08; updated worker deployed. Immediate delivery and scheduled polling were confirmed. Requires `pg_net` and the two configured Vault entries; production rollout remains separate. |
 | `20261108213000_add_discord_content_excerpts.sql` | Sanitized post/comment/report excerpts (max 200 characters) in Discord embeds | Applied manually and worker deployed to staging; excerpt delivery confirmed. Report details may quote private messages; Discord copies are outside database retention. |
+| `20261211100000_protect_profile_avatar_url.sql` | Blocks signed-in users from writing `profiles.avatar_url` directly through the API, so avatars can only be set by `avatar-upload` (service role). Users may still clear their avatar to `''`. | Not yet applied to staging. Existing `avatar_url` values are unchanged. |
 | `avatar-upload` | Authenticated image validation, decode/re-encode, and publication | Deployed to staging; valid PNG/JPEG/WebP uploads and normalization were verified. Unsupported type, MIME mismatch, malformed-image, frontend size-limit, server dimension, and pixel-limit rejection passed. Large accepted-image resizing, server streaming-size cap, quota exhaustion, and replacement-failure checks remain. |
 | `cleanup-avatar-quarantine` | Removes private quarantine objects older than one hour | Staging secret and hourly schedule are configured; scheduled expired-object deletion and fresh-object preservation passed. Invalid-secret checks passed. Batch-bound and scheduler log-redaction tests remain. |
 | `discord-security-alerts` | Delivers queued outbox events as privacy-minimal Discord embeds | Staging webhook/worker configuration and one-minute schedule are active; delivery and invalid-secret checks passed. Retry, dead-letter, and outage tests remain. |
@@ -339,7 +340,7 @@ Read the CLI confirmation prompt and verify the project/ref and migration
 list before answering `y`. This records the migration versions in Supabase's
 migration history. Do not add `--yes` when you want the extra confirmation.
 
-The seven new files are:
+The eight new files are:
 
 1. `supabase/migrations/20261102100000_security_event_pipeline.sql`
 2. `supabase/migrations/20261102110000_avatar_quarantine.sql`
@@ -348,6 +349,7 @@ The seven new files are:
 5. `supabase/migrations/20261103213000_discord_rich_security_alerts.sql`
 6. `supabase/migrations/20261108190000_immediate_resilient_discord_delivery.sql`
 7. `supabase/migrations/20261108213000_add_discord_content_excerpts.sql`
+8. `supabase/migrations/20261211100000_protect_profile_avatar_url.sql`
 
 ### 4.2 Existing project or uncertain migration history
 
@@ -810,6 +812,25 @@ private conversations or production accounts.
 
 ### 9.2 Avatar handling
 
+- [ ] After applying `20261211100000`, signed in as a normal test user, try
+      to set `avatar_url` directly from the browser console on the staging
+      site (the app does not expose its client, so call the REST API with
+      the stored session):
+
+      ```js
+      const k = Object.keys(localStorage).find((key) => key.endsWith('-auth-token'))
+      const { access_token, user } = JSON.parse(localStorage[k])
+      const r = await fetch(`https://<STAGING_PROJECT_REF>.supabase.co/rest/v1/profiles?id=eq.${user.id}`, {
+        method: 'PATCH',
+        headers: { apikey: '<STAGING_ANON_KEY>', Authorization: `Bearer ${access_token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ avatar_url: 'https://example.com/x.png' }),
+      })
+      console.log(r.status, await r.text())
+      ```
+
+      It must fail (HTTP 403) with "Profile images can only be changed
+      through the avatar upload." Then confirm a normal profile edit (bio, skills) and an
+      `avatar-upload` avatar change both still succeed.
 - [x] Upload a small valid JPEG, PNG, and WebP; each is accepted and publicly
       served as a normalized PNG. On 2026-11-15, the synthetic 1x1 PNG and
       synthetic 2x2 JPEG/WebP uploads were accepted through `avatar-upload`
@@ -1046,10 +1067,19 @@ After staging passes and approvals are recorded:
 
 1. Confirm production backup/recovery point and verify the exact project ref.
 2. Deploy `avatar-upload` to production.
-3. Apply each unapplied migration in order:
-   `20261102100000`, `20261102110000`, `20261102120000`, then
-   `20261103210000`.
-4. Inspect the resulting Storage policy list and database objects.
+3. First confirm whether production is a **fresh project** (follow 4.1: base
+   `supabase/schema.sql`, then every file in `supabase/migrations/`) or an
+   **existing project** (follow 4.2: apply only what its migration history
+   lacks). Then apply each unapplied migration in timestamp order. The
+   security release consists of all eight:
+   `20261102100000`, `20261102110000`, `20261102120000`, `20261103210000`,
+   `20261103213000`, `20261108190000`, `20261108213000`, then
+   `20261211100000`. `20261108190000` expects `pg_net` and two Vault entries;
+   without them its wake-up trigger only logs a warning, which is the
+   intended state while Discord is unapproved.
+4. Inspect the resulting Storage policy list and database objects. Confirm
+   `security.configuration.audit_enabled` is `false` and that the
+   `protect_profile_avatar_url` trigger exists on `public.profiles`.
 5. Deploy `cleanup-avatar-quarantine` and `discord-security-alerts` with
    `--no-verify-jwt`; deploy `delete-account` with JWT verification enabled.
 6. Configure a new production `AVATAR_CLEANUP_SECRET`; configure separate
@@ -1059,6 +1089,9 @@ After staging passes and approvals are recorded:
    30-day audit-retention job only after recording the retention policy.
 8. Build and deploy the frontend with production URL and anon key only.
 9. Run a low-risk production smoke test using an authorized test account.
+   Include: sign up and confirm email, sign in, update an avatar, send a
+   message, and check the browser console shows no Content-Security-Policy
+   violations (the headers are defined in `vercel.json`).
 10. Keep audit disabled unless the privacy/retention approval has been
     recorded; if approved, enable it explicitly and verify expected events
     without recording raw error text or private content.
@@ -1130,7 +1163,7 @@ public repository if it would expose project identifiers or internal
 operational details.
 
 ```text
-Release: BACKLINE 1.4.0
+Release: BACKLINE 1.9.1
 Environment:
 Project name/ref:
 Deployment date/time and timezone:
@@ -1140,6 +1173,11 @@ Backup/recovery point:
 Migration 20261102100000 result:
 Migration 20261102110000 result:
 Migration 20261102120000 result:
+Migration 20261103210000 result:
+Migration 20261103213000 result:
+Migration 20261108190000 result:
+Migration 20261108213000 result:
+Migration 20261211100000 result:
 Avatar function version/result:
 Cleanup function version/result:
 Discord worker enabled?:

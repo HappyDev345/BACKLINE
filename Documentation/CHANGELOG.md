@@ -3,6 +3,26 @@
 Notable changes to BACKLINE are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`.
 
+## [1.9.1] - 2026-12-11
+
+- Added migration `20261211100000_protect_profile_avatar_url.sql`. Signed-in
+  users can no longer write `profiles.avatar_url` directly through the API,
+  which previously let anyone skip the avatar quarantine and re-encoding
+  pipeline or point their avatar at an external tracking URL. Avatars can now
+  only be set by the `avatar-upload` Edge Function; users may still clear
+  theirs. Existing values are unchanged.
+- Added security headers for every route in `vercel.json`: a strict
+  Content-Security-Policy (no inline scripts or styles; images, fonts and API
+  calls limited to the app, Google Fonts, Unsplash sample images and
+  `*.supabase.co`), `frame-ancestors 'none'` / `X-Frame-Options: DENY`,
+  `nosniff`, `Referrer-Policy`, `Permissions-Policy` and
+  `Cross-Origin-Opener-Policy`.
+- Corrected the deployment runbook's production order, which listed only 4
+  of the security migrations. It now lists all eight, says to decide between
+  the fresh-project and existing-project paths, and adds checks for the
+  avatar trigger, `audit_enabled = false` and CSP violations.
+
+
 ## [1.9.0] - 2026-11-28
 
 - Redesigned the whole site to match the flat style of the static Simple-Backline
